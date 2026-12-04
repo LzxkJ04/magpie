@@ -43,7 +43,7 @@ func TestClaudeSubscriptionPromptKeepsForeignHarnessOutOfSystem(t *testing.T) {
 	// the setting is passed as flag settings, which --setting-sources does
 	// not control.
 	for _, want := range []string{"--input-format stream-json", "--include-partial-messages", "--strict-mcp-config", "--effort medium",
-		`--settings {"disableDeepLinkRegistration":"disable"}`} {
+		`--settings {"disableDeepLinkRegistration":"disable",`, `"showThinkingSummaries":true}`} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("missing CLI contract %q in %q", want, args)
 		}
@@ -323,7 +323,8 @@ func TestClaudeOwnWebSearchStaysInside(t *testing.T) {
 	if s := strings.Join(got, "|"); s != "start:m1|text:Let me look. |text:Go 1.27.1|stop:stop" {
 		t.Fatalf("events: %s", s)
 	}
-	if usage.Input != 40 || usage.Output != 12 {
+	// the prompt told is the answering message's, both billed
+	if usage.Input != 30 || usage.Output != 12 || usage.billed().Input != 40 {
 		t.Fatalf("usage: %+v", usage)
 	}
 }
@@ -332,19 +333,31 @@ func TestClaudeLimits(t *testing.T) {
 	got := claudeLimits(json.RawMessage(`{"status":"allowed","resetsAt":1800000000,"rateLimitType":"five_hour","utilization":0.42,
 		"unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1800000000},"seven_day":{"utilization":0.1,"resetsAt":1800500000}}}`))
 	slices.SortFunc(got, func(a, b provider.ClaudeLimit) int { return strings.Compare(a.Kind, b.Kind) })
-	want := []provider.ClaudeLimit{{Kind: "five_hour", Used: 0.42, ResetsAt: 1800000000}, {Kind: "seven_day", Used: 0.1, ResetsAt: 1800500000}}
+	// the status is the five hours', the window rateLimitType names; the week told none
+	want := []provider.ClaudeLimit{{Kind: "five_hour", Used: 0.42, ResetsAt: 1800000000, Status: "allowed"}, {Kind: "seven_day", Used: 0.1, ResetsAt: 1800500000}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("windows: %+v", got)
 	}
 	// without the windows: the one it is about, and one turned away is full
-	if got := claudeLimits(json.RawMessage(`{"status":"allowed_warning","rateLimitType":"seven_day","utilization":0.9,"resetsAt":5}`)); !slices.Equal(got, []provider.ClaudeLimit{{Kind: "seven_day", Used: 0.9, ResetsAt: 5}}) {
+	if got := claudeLimits(json.RawMessage(`{"status":"allowed_warning","rateLimitType":"seven_day","utilization":0.9,"resetsAt":5}`)); !slices.Equal(got, []provider.ClaudeLimit{{Kind: "seven_day", Used: 0.9, ResetsAt: 5, Status: "allowed_warning"}}) {
 		t.Fatalf("top level: %+v", got)
 	}
-	if got := claudeLimits(json.RawMessage(`{"status":"rejected","rateLimitType":"five_hour","resetsAt":7}`)); !slices.Equal(got, []provider.ClaudeLimit{{Kind: "five_hour", Used: 1, ResetsAt: 7}}) {
+	if got := claudeLimits(json.RawMessage(`{"status":"rejected","rateLimitType":"five_hour","resetsAt":7}`)); !slices.Equal(got, []provider.ClaudeLimit{{Kind: "five_hour", Used: 1, ResetsAt: 7, Status: "rejected"}}) {
 		t.Fatalf("rejected: %+v", got)
 	}
 	if got := claudeLimits(json.RawMessage(`{"status":"allowed"}`)); len(got) != 0 {
 		t.Fatalf("nothing said: %+v", got)
+	}
+	using := claudeUsingOverage(json.RawMessage(`{"isUsingOverage":true}`))
+	if using == nil || !*using {
+		t.Fatalf("using overage: %v", using)
+	}
+	using = claudeUsingOverage(json.RawMessage(`{"isUsingOverage":false}`))
+	if using == nil || *using {
+		t.Fatalf("overage ended: %v", using)
+	}
+	if using = claudeUsingOverage(json.RawMessage(`{"status":"allowed"}`)); using != nil {
+		t.Fatalf("overage not said: %v", using)
 	}
 }
 
