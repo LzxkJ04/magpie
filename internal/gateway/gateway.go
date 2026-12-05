@@ -1111,6 +1111,8 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		bg.Go("provider.KeepQoderCheckedIn", func() { provider.KeepQoderCheckedIn(ctx) })
 		// and the accounts of the plugins that check in themselves
 		bg.Go("provider.KeepPluginsCheckedIn", func() { provider.KeepPluginsCheckedIn(ctx) })
+		// and the relays' accounts whose daily check-in the user turned on
+		bg.Go("provider.KeepRelaysCheckedIn", func() { provider.KeepRelaysCheckedIn(ctx) })
 		// and counts the calls those plugins' accounts made outside magpie
 		// (Cursor's editor and cursor-agent) on the Usage page
 		bg.Go("usage.KeepOutsideCallsRead", func() { usage.KeepOutsideCallsRead(ctx) })
@@ -1452,8 +1454,9 @@ func (s *Server) routes() *routeMux {
 	mux.HandleFunc("GET "+CodexCatalogPath, s.codexCatalog)
 	mux.HandleFunc("GET /v1beta/models", s.geminiModels)
 	mux.HandleFunc("POST /v1beta/models/{call...}", s.gemini)
+	mux.HandleFunc("POST "+interactionsPath, s.interactions)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, provider.Chat, http.StatusNotFound, "magpie serves /v1/chat/completions, /v1/responses, /v1/messages, /v1/systemone, /v1/images/generations, /v1/images/edits, /v1/videos, /v1/embeddings, /v1/rerank, /v1/decisions, /v1/audio/transcriptions, /v1/audio/translations, /v1/audio/speech, /v1/realtime (WebSocket) and /v1beta/models/*")
+		writeError(w, provider.Chat, http.StatusNotFound, "magpie serves /v1/chat/completions, /v1/responses, /v1/messages, /v1/systemone, /v1/images/generations, /v1/images/edits, /v1/videos, /v1/embeddings, /v1/rerank, /v1/decisions, /v1/audio/transcriptions, /v1/audio/translations, /v1/audio/speech, /v1/realtime (WebSocket), /v1beta/models/* and /v1beta/interactions")
 	})
 	return mux
 }
@@ -1482,7 +1485,7 @@ var catalogSize stamped[struct{}, int]
 
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"name": "magpie", "version": Version, "models": catalogSize.get(struct{}{}, func() int { return len(provider.Catalog()) }), "window": Window,
-		"apis": []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/systemone", "/v1beta/models/{model}:generateContent", "/v1/images/generations", "/v1/images/edits", "/v1/videos", NativePath + "{provider}/{path}", "/v1/embeddings", "/v1/rerank", "/v1/decisions", "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/audio/speech", "/v1/realtime", "/v1/magpie/quotas", "/v1/magpie/quotas/history", AccountsPath, "/v1/magpie/usage", "/v1/magpie/usage/requests", "/v1/magpie/route", StatuslinePath, "/v1/magpie/trace", OwnMCPPath, SearchMCPPath, VisionMCPPath, MemoryMCPPath, SessionsMCPPath, SettingsMCPPath, ArtifactsMCPPath, ImageMCPPath, BrowserMCPPath, ToolsMCPPath, HubMCPAll, HubMCPPath + "{agent}"}}
+		"apis": []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/systemone", "/v1beta/models/{model}:generateContent", interactionsPath, "/v1/images/generations", "/v1/images/edits", "/v1/videos", NativePath + "{provider}/{path}", "/v1/embeddings", "/v1/rerank", "/v1/decisions", "/v1/audio/transcriptions", "/v1/audio/translations", "/v1/audio/speech", "/v1/realtime", "/v1/magpie/quotas", "/v1/magpie/quotas/history", AccountsPath, "/v1/magpie/usage", "/v1/magpie/usage/requests", "/v1/magpie/route", StatuslinePath, "/v1/magpie/trace", OwnMCPPath, SearchMCPPath, VisionMCPPath, MemoryMCPPath, SessionsMCPPath, SettingsMCPPath, ArtifactsMCPPath, ImageMCPPath, BrowserMCPPath, ToolsMCPPath, HubMCPAll, HubMCPPath + "{agent}"}}
 	// whether this is the magpie that asked (selfproof.go): told to anyone,
 	// as it proves nothing to one without the secret
 	if n := r.URL.Query().Get(SelfParam); n != "" && len(n) <= 128 {
@@ -2067,6 +2070,11 @@ func drawerObjects(r *http.Request) []map[string]any {
 				ends = append(ends, "image-edit")
 			}
 			o["supported_endpoint_types"] = ends
+			// one Automatic never draws with here (a WorkBuddy plan's,
+			// each image its credits), so another magpie's doesn't either
+			if drawsWorkBuddy(p) || m.PickedOnly {
+				o["magpie_picked_only"] = true
+			}
 			out = append(out, o)
 		}
 	}
@@ -2091,12 +2099,17 @@ func videomakerObjects(r *http.Request) []map[string]any {
 				continue
 			}
 			name, label := named(p.ID+"/"+m.ID, cmp.Or(m.Name, m.ID), p.Name)
-			out = append(out, map[string]any{"id": p.ID + "/" + m.ID, "object": "model", "type": "model", "kind": "video", "created": 0,
+			o := map[string]any{"id": p.ID + "/" + m.ID, "object": "model", "type": "model", "kind": "video", "created": 0,
 				"owned_by": p.ID, "display_name": name, "magpie_label": label,
 				"output_modalities":        []string{"video"},
 				"modalities":               map[string]any{"input": []string{"text", "image"}, "output": []string{"video"}},
 				"supported_endpoint_types": []string{"openai-video"},
-				"magpie_via":               catalog.ViaHere(m.Via)})
+				"magpie_via":               catalog.ViaHere(m.Via)}
+			// as drawerObjects' rows say it
+			if filmsWorkBuddy(p) || m.PickedOnly {
+				o["magpie_picked_only"] = true
+			}
+			out = append(out, o)
 		}
 	}
 	return out
@@ -2386,6 +2399,12 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 					// magpies, for one that names its models by it
 					// (provider.UpstreamNames, lcc580 on X)
 					m["magpie_by"] = e.ServedBy()
+					// the logo of the server on the user's computer that
+					// runs it (Ollama's), so that magpie draws its models
+					// apart from this one's others (maohy915 on X)
+					if lg := e.LocalServer(); lg != "" {
+						m["magpie_local"] = lg
+					}
 					// the API it is best asked on here, which
 					// native_endpoints' order doesn't say: that magpie's
 					// agents are wired to it (OoopsHh on X)
@@ -2857,6 +2876,9 @@ func (s *Server) handle(from provider.Protocol) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		// the request as the agent sent it, for a plugin that wants it so
+		// (plugin_as_sent.go), before anything below changes it
+		asSent := keepAsSent(from, body)
 		var err error
 		var model string
 		body, model, err = requestModel(body)
@@ -2865,6 +2887,12 @@ func (s *Server) handle(from provider.Protocol) http.HandlerFunc {
 			return
 		}
 		noteAsked(r.Context(), model)
+		// agy set to a model magpie doesn't serve, falling back to
+		// another one (agyFellBack)
+		if why := agyFellBack(r, model); why != "" {
+			writeError(w, from, 400, why)
+			return
+		}
 		// service_tier "fast", Codex's older word for its Fast, in the
 		// word Codex sends it in (fastTier, Archivemylife on X)
 		if from == provider.Responses || from == provider.Chat {
@@ -2978,7 +3006,9 @@ func (s *Server) handle(from provider.Protocol) http.HandlerFunc {
 				}
 			}
 		}
-		s.serveAgent(w, r, from, body)
+		// kept from here: a title, a compaction or another ask magpie
+		// answers above isn't the agent's request
+		s.serveAgent(w, withAsSent(r, asSent), from, body)
 	}
 }
 
@@ -3078,6 +3108,9 @@ func estimate(req *Request) int {
 // serve routes one parsed-enough request to its provider.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Protocol, body []byte) {
 	start := time.Now()
+	// the agent's request as it came, for the first serve alone: magpie's
+	// own asks in its name go as magpie makes them (plugin_as_sent.go)
+	r = takeAsSent(r)
 	// magpie's own ask made while serving an agent's request — a search,
 	// an image description, a classifier asked through chat — is held to
 	// the accounts magpie's own requests are set to, not the agent's
@@ -3520,6 +3553,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			} else {
 				capture.ResponseWriter, body, unmask, maskedHits = rw, b, done, hits
 				r = withMaskedAs(r, ownMaskedAs(r.Context()))
+				if hits.n > 0 {
+					// masked: never the agent's words as they came
+					r = dropAsSent(r)
+				}
 			}
 		}
 	}
@@ -7263,6 +7300,12 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 	if (keep || sealed) && relayable {
 		relay, ownAPI = true, false
 	}
+	// a plugin that wants the agent's request as it came is sent it
+	// whatever magpie would have changed for it above: a search, an
+	// advisor, a stream asked for (plugin_as_sent.go)
+	if !relay && asSentFor(r.Context(), p, from) != nil && slices.Contains(s.usable(p, model), from) {
+		relay, ownAPI = true, false
+	}
 	if relay {
 		call.To = from
 		// a web search magpie ran for the model, replayed to a provider
@@ -7408,6 +7451,17 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 	// the key's slot here (key_slots.go); taken already, it goes on
 	if _, err := keySlot(ctx); err != nil {
 		return nil, err
+	}
+	if sendingAsSent(ctx) {
+		// as the agent sent it, nothing refitted (plugin_as_sent.go)
+		res, err = s.forwardAsSent(ctx, p, to, path, body, in)
+		if err != nil {
+			if q, ok := provider.SeekMoved(ctx, p, err); ok {
+				p = q
+				res, err = s.forwardAsSent(ctx, p, to, path, body, in)
+			}
+		}
+		return res, err
 	}
 	if p.ImageFilesAt(to) {
 		// which images a try named by file (deepseek_files.go)
@@ -8160,6 +8214,11 @@ func biliProxied(path string) bool {
 // written, when the provider serves the model on another of its endpoints
 // but not this one.
 func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.Provider, proto provider.Protocol, model string, body []byte, u *Usage) (status int, msg string, done bool) {
+	if a := asSentFor(r.Context(), p, proto); a != nil {
+		// a plugin that wants the agent's request as it came
+		// (plugin_as_sent.go)
+		return s.relayAsSent(w, r, p, proto, model, a, u)
+	}
 	// the headers the user gave the model, on p's requests for it
 	r = r.WithContext(provider.WithModel(r.Context(), p.ID, model))
 	// the reply limit the client named, read before the body is rewritten:
@@ -8516,6 +8575,11 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	if proto != provider.Anthropic {
 		body = s.withoutRefused(p.ID, proto, body)
 	}
+	// a sampling parameter the model turned away by name before, on any
+	// API (samplingFields)
+	if drop := s.samplingTurnedAway(p.ID, model); len(drop) > 0 {
+		body = withoutFields(body, drop...)
+	}
 	// a member of Codex's passthrough the upstream turned away before
 	// (passthrough_refused.go)
 	body = s.withoutRefusedPassthrough(p.ID, proto, body)
@@ -8803,6 +8867,10 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			return res.StatusCode, providerError(p, res.Status, b), false
 		}
 		fs := refusedOptional(res.StatusCode, b, body)
+		// and a sampling parameter the model turned away by name (Copilot's
+		// Auto pick, plugins#2053), remembered for the model alone
+		ss := refusedSampling(res.StatusCode, b, body)
+		fs = append(fs, ss...)
 		// and an earlier turn's thinking sent back inside messages, which
 		// DeepSeek and Kimi want and a stricter vendor turns away (#494)
 		var ms []string
@@ -8957,7 +9025,12 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 			continue
 		}
-		refused = append(refused, fs...)
+		for _, f := range fs {
+			if slices.Contains(ss, f) {
+				f = samplingFieldRefused(f, model)
+			}
+			refused = append(refused, f)
+		}
 		body = withoutFields(body, fs...)
 		for _, f := range ms {
 			refused = append(refused, messageField(f))
@@ -10101,6 +10174,20 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 		} else if req.Format != nil && to != provider.Anthropic && !s.fits(p.ID, schemaRefused(model), to) {
 			req = req.asObject()
 		}
+		if drop := s.samplingTurnedAway(p.ID, model); len(drop) > 0 && (req.Temp != nil || req.TopP != nil) {
+			// a sampling parameter the model turned away by name before
+			// (samplingFields)
+			r := *req
+			for _, f := range drop {
+				switch f {
+				case "temperature":
+					r.Temp = nil
+				case "top_p":
+					r.TopP = nil
+				}
+			}
+			req = &r
+		}
 		if req.LastIsTurn && !req.Resume && req.endsWithAssistant() && !s.fits(p.ID, prefillRefused(model), to) {
 			// a model that takes no prefill is asked to answer after the
 			// client's last, assistant, message (prefill.go, #1447)
@@ -10402,6 +10489,16 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			r := *req
 			r.Temp, r.TopP = nil, nil
 			req = &r
+			continue
+		}
+		if ss := refusedSampling(res.StatusCode, b, body); len(ss) > 0 {
+			// a sampling parameter the model turns away by name (Copilot's
+			// Auto pick, plugins#2053): asked again without it, and so
+			// from then on for this model alone (samplingFields)
+			log.Printf("gateway: %s turned away %s for %s (%d); sent without it from now on", p.ID, strings.Join(ss, ", "), model, res.StatusCode)
+			for _, f := range ss {
+				s.markUnfit(p.ID, samplingFieldRefused(f, model), to)
+			}
 			continue
 		}
 		if to == provider.Anthropic && req.ThinkOff && res.StatusCode == http.StatusBadRequest && refusesThinkingOff(b) {
@@ -10948,6 +11045,48 @@ var optionalFields = []string{"store", "metadata", tierField, cacheKeyField, "pr
 // unsupported. An invalid value must reach the client without dropping the
 // field or caching it as unsupported for later requests.
 func refusedOptional(status int, msg, body []byte) []string {
+	return refusedFields(status, msg, body, optionalFields)
+}
+
+// samplingFields are the sampling parameters a model can turn away by
+// name, as Copilot's Auto pick does: "Unsupported parameter: 'temperature'
+// is not supported with this model." (plugins#2053, AlanWu-lab). Where an
+// optional field is remembered for the whole provider, one of these is
+// remembered for the model alone (samplingFieldRefused): Copilot's Claude
+// models take temperature, its GPT ones don't.
+var samplingFields = []string{"temperature", "top_p"}
+
+// refusedSampling lists the sampling fields an upstream turned body away
+// for as unsupported, read as refusedOptional reads the optional ones: a
+// value's refusal ("Unsupported value: 'temperature' does not support 0")
+// is not one.
+func refusedSampling(status int, msg, body []byte) []string {
+	return refusedFields(status, msg, body, samplingFields)
+}
+
+// samplingFieldRefused is the name a model's refusal of a sampling field
+// is remembered under in unfit.
+func samplingFieldRefused(field, model string) string { return "sampling " + field + "\x00" + model }
+
+// samplingTurnedAway lists the sampling fields model turned away on the
+// provider before, on whichever API: the field is the model's, not the
+// API's.
+func (s *Server) samplingTurnedAway(providerID, model string) []string {
+	var out []string
+	for _, f := range samplingFields {
+		for _, proto := range []provider.Protocol{provider.Chat, provider.Responses, provider.Anthropic} {
+			if !s.fits(providerID, samplingFieldRefused(f, model), proto) {
+				out = append(out, f)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// refusedFields lists those of fields that body carries and the upstream
+// explicitly rejects as unsupported.
+func refusedFields(status int, msg, body []byte, fields []string) []string {
 	if !badRequest(status) {
 		return nil
 	}
@@ -10960,7 +11099,7 @@ func refusedOptional(status int, msg, body []byte) []string {
 		fault = string(msg)
 	}
 	var out []string
-	for _, f := range optionalFields {
+	for _, f := range fields {
 		if _, ok := m[f]; !ok {
 			continue
 		}

@@ -199,6 +199,9 @@ type fieldJSON struct {
 	Unserved []unservedJSON `json:"unserved,omitempty"`
 	// Setting is a plugin agent's own setting's row (agent.Field.Setting)
 	Setting *settingJSON `json:"setting,omitempty"`
+	// Gone is the user's pick a sync took off the field, its model no
+	// longer given to the agent (agent.Field.Gone), for the row to say
+	Gone string `json:"gone,omitempty"`
 }
 
 // settingJSON is how the Settings box draws a plugin agent's own setting:
@@ -313,6 +316,11 @@ type agentJSON struct {
 	// (agent.Along), for its ask to say so first (eerttreeeert on X)
 	Runs  []string `json:"runs,omitempty"`
 	Along []string `json:"along,omitempty"`
+	// MenuIn: the agent of the many it runs whose model menu has
+	// magpie's models, the others' not (agent.Agent.MenuIn: Paseo's
+	// Claude Code); MenuOff: it has that one turned off (#9088)
+	MenuIn  string `json:"menuIn,omitempty"`
+	MenuOff bool   `json:"menuOff,omitempty"`
 	// CLIMissing: its settings are here, its CLI isn't (#843), which
 	// the row says with none of its settings offered (#2177), and Install
 	// another agent offers it again where magpie knows how
@@ -631,6 +639,10 @@ type settingsJSON struct {
 	// can go to
 	TranslateAuto    string `json:"translateAuto,omitempty"`
 	TranslateMissing string `json:"translateMissing,omitempty"`
+	// the GroupDraft picked that magpie can't find any more: a group is
+	// drafted with Automatic's model in its place (draftModel), and the
+	// row says so
+	GroupDraftMissing string `json:"groupDraftMissing,omitempty"`
 	// the models a request masking would change may go to as written
 	// (RedactRouteTo): those whose every route is set to go unmasked
 	// (gateway.MaskRoute)
@@ -785,6 +797,9 @@ type settingsJSON struct {
 	// and the plugins' providers that check in themselves (auth.checkin),
 	// each with its switch and its accounts' last check-ins
 	CheckinPlugins []provider.PluginCheckin `json:"checkinPlugins,omitempty"`
+	// and the relays whose own daily check-in magpie can press (a New
+	// API site's, with the balance's access token), each with its switch
+	CheckinRelays []provider.RelayCheckin `json:"checkinRelays,omitempty"`
 	// FX is the dollar-to-yuan rate the cny currency choice shows costs at
 	FX fxJSON `json:"fx"`
 	// NotifyProblem is why a usage alert set wouldn't be seen: "denied"
@@ -1100,6 +1115,7 @@ func settingsState() settingsJSON {
 	s.MiniMax, s.MiniMaxCheckins = provider.HasMiniMax(), provider.MiniMaxCheckins()
 	s.Qoder, s.QoderCheckins = provider.HasQoder(), provider.QoderCheckins()
 	s.CheckinPlugins = provider.PluginCheckins()
+	s.CheckinRelays = provider.RelayCheckins()
 	s.CheckinAccounts = provider.CheckinAccounts()
 	s.VisionAuto, s.VisionModels, s.VisionMissing = gateway.AutoVision(), []modelRef{}, gateway.VisionMissing()
 	s.VisionEfforts, s.VisionEffortNow = gateway.VisionEfforts(), gateway.VisionEffortNow()
@@ -1153,6 +1169,7 @@ func settingsState() settingsJSON {
 	shownRefs(s.Settings, s.TitleModels)
 	s.TranslateAuto, _ = translateAuto()
 	s.TranslateMissing = translateMissing(s.Translate)
+	s.GroupDraftMissing = translateMissing(s.GroupDraft)
 	shownRefs(s.Settings, s.MaskRouteModels)
 	searchState(&s)
 	s.ImageGenAuto, s.ImageGenModels, s.ImageGenMissing = gateway.AutoDrawer(), []modelRef{}, gateway.DrawerMissing()
@@ -1411,6 +1428,13 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		// and the text size, which the Mac's header measures against the
 		// traffic lights
 		boot := map[string]any{"lang": s.Lang, "theme": s.Theme, "textSize": s.TextSize, "web": isWeb(w)}
+		// A loopback browser can reach this Web page through a tunnel.
+		// Its explicitly configured base lets artifact links follow it.
+		if isWeb(w) {
+			if at := ArtifactsAt(); at != "" {
+				boot["artifactWebBase"] = at
+			}
+		}
 		// and the version that served the page: a browser's page reloads
 		// once another answers in its place (visamzh on X), as after its
 		// own restart to update (backAsNew)
@@ -1433,6 +1457,17 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		if s.NoBird {
 			boot["noBird"] = true
+		}
+		if s.NoSavings {
+			boot["noSavings"] = true
+		}
+		if s.NoSavingsCard {
+			boot["noSavingsCard"] = true
+		}
+		// and the sidebar's Plugins group folded, so its pages are away
+		// from the first paint (pluginpages.js)
+		if s.PluginPagesFolded {
+			boot["pluginPagesFolded"] = true
 		}
 		// and what this magpie is called (Settings' Name, else MAGPIE_NAME),
 		// which a browser tab's title names from the first paint (starballl
@@ -1967,6 +2002,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, state())
 	})
 	providerRoutes(mux, w)
+	providerGroupRoutes(mux)
 	importRoutes(mux)
 	usageRoutes(mux, w)
 	callerKeyRoutes(mux)
@@ -2328,6 +2364,40 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		s.PanelArtHidden = in.Hidden
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// what the routing groups saved, shown or not: {"on"} is Routing
+	// savings everywhere (NoSavings), and On brings the small cards back
+	// too; {"card"} is the small cards alone (NoSavingsCard), which their
+	// × turns off and leaves the Routing groups page's panel be (chen, 12-05)
+	mux.HandleFunc("POST /api/settings/savings", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ On, Card *bool }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On == nil && in.Card == nil {
+			http.Error(rw, `send "on" or "card"`, http.StatusBadRequest)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On != nil {
+			s.NoSavings = !*in.On
+			if *in.On {
+				s.NoSavingsCard = false
+			}
+		}
+		if in.Card != nil {
+			s.NoSavingsCard = !*in.Card
+		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -2928,6 +2998,37 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		s := settings.Load()
 		s.QoderCheckin = in.On
 		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// a relay's daily check-in, on or off, by provider id
+	mux.HandleFunc("POST /api/settings/relay-checkin", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Provider string
+			On       bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := provider.SetRelayCheckin(in.Provider, in.On); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// one check-in's own time of day, by its By ("relay:<id>",
+	// "plugin:<id>", "trae", "" WorkBuddy's): "21:30", or "" to follow the
+	// time for every vendor (dsl_492)
+	mux.HandleFunc("POST /api/settings/checkin-at", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ By, At, Zone string } // Zone: the browser's, the time's (plugins#1346)
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := provider.SetCheckinAt(in.By, in.At, in.Zone); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -4016,6 +4117,9 @@ func state() stateJSON {
 		}
 		if a.Runs != nil {
 			aj.Runs = agentNames(a.Runs())
+		}
+		if a.MenuIn != nil && aj.Wired {
+			aj.MenuIn, aj.MenuOff = a.MenuIn()
 		}
 		if aj.Wired {
 			aj.Along = agentNames(agent.Along(a, ranBy))
