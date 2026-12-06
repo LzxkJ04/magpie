@@ -4,8 +4,9 @@
 // against its own priciest member at list prices, a plan's calls too, as
 // each group's card says its week). Nothing is shown until they saved a
 // cent. Run after app.js, whose helpers (el, t, api, svg, show, mode,
-// intlLang, copy) it uses; client.js puts the page's part over the
-// groups (routingSavedHero) when it draws them, after every script ran.
+// intlLang, copy, costInYuan and fx) it uses; client.js puts the page's
+// part over the groups (routingSavedHero) when it draws them, after
+// every script ran.
 (() => {
   const PERIODS = [["7d", "Past 7 days"], ["30d", "Past 30 days"], ["all", "All time"]];
   // what Share's picture says in words, the period said in each
@@ -24,7 +25,18 @@
   let folded = false;
   try { folded = localStorage.getItem("magpie.savedFolded") === "1"; } catch {}
   const got = {}, at = {};
-  const money = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // inSum: what a sum across providers says in Settings' currency, its
+  // sign and the figure in it, as app.js's costInYuan() with no provider
+  // has every other sum (Norcleeh on Discord, 12-05: ¥ picked, the card
+  // said $); the server's figures are in dollars. money says one, as
+  // sharecard.js and proof.js do with them; sumIn, the currency and rate
+  // a place was drawn in
+  const inSum = window.inSum = (v = 0) => (costInYuan() ? ["¥", v * fx.rate] : ["$", v]);
+  const money = window.savedMoney = (v) => {
+    const [sign, n] = inSum(v);
+    return sign + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+  const sumIn = () => inSum(1).join(" ");
   const savedOf = (s) => (s ? s.alone - s.cost : 0);
   const worth = (s) => !!s && s.calls > 0 && savedOf(s) >= 0.01;
   const pctOf = (s) => (s.alone > 0 ? Math.round((savedOf(s) / s.alone) * 100) : 0);
@@ -92,7 +104,14 @@
   // 12-05; settings.NoSavingsCard, on the root as savings is)
   if (window.bootPrefs?.noSavingsCard) document.documentElement.dataset.savingsCard = "off";
   const cardOff = () => document.documentElement.dataset.savingsCard === "off";
+  // panelOff: the Routing groups page's panel's Hide kept that panel away
+  // and left the small cards be (chen, 12-06; settings.NoSavingsPanel)
+  if (window.bootPrefs?.noSavingsPanel) document.documentElement.dataset.savingsPanel = "off";
+  const panelOff = () => document.documentElement.dataset.savingsPanel === "off";
+  // drawnIn: the currency every place was last drawn in
+  let drawnIn = "";
   function draw() {
+    drawnIn = sumIn();
     drawSide();
     drawPanel();
     drawHero();
@@ -150,6 +169,29 @@
       status(t("Card hidden; Routing savings in Settings › General brings it back"), "ok", 6000);
     };
     return x;
+  }
+
+  // ---------- the panel's Hide ----------
+  // a text button before the panel's fold: it hides this panel alone, the
+  // small cards kept (chen, 12-06), and the status line says where it
+  // comes back, as the ×'s does
+  function hider() {
+    const b = el("button", "text sv-hide", t("Hide"));
+    b.type = "button";
+    b.onclick = async () => {
+      hero.hidden = true;
+      try {
+        prefs = await writingPrefs(api("settings/savings", { panel: false }));
+        state.settings = prefs;
+      } catch (err) {
+        drawHero();
+        statusTErr(err);
+        return;
+      }
+      sync();
+      status(t("Panel hidden; Routing savings in Settings › General brings it back"), "ok", 6000);
+    };
+    return b;
   }
 
   // ---------- the window's sidebar ----------
@@ -372,7 +414,7 @@
     // the label stays where both rows have it (the page's card); the
     // sidebar's folded row has none, so there it fades
     const label = !!(top0?.querySelector(":scope > .sv-k") && top?.querySelector(":scope > .sv-k"));
-    const kept = (n) => n.matches(".sv-fold, .grow, [data-m]") || (label && n.matches(".sv-k"));
+    const kept = (n) => n.matches(".sv-fold, .sv-hide, .grow, [data-m]") || (label && n.matches(".sv-k"));
     const fadeIn = (n, delay = 0) => n.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ms, delay, easing: EASE, fill: "backwards" });
     const anims = [];
     // what comes: the new row's own parts (the periods, Share) and,
@@ -469,7 +511,7 @@
     const s = got[period];
     // nothing said until a period read saved something; then a period
     // being read, or one that saved nothing, keeps the place and says so
-    hero.hidden = off() || !PERIODS.some(([id]) => worth(got[id]));
+    hero.hidden = off() || panelOff() || !PERIODS.some(([id]) => worth(got[id]));
     if (hero.hidden) return;
     hero.classList.toggle("folded", folded);
     const top = el("div", "sv-top");
@@ -482,7 +524,7 @@
         sum.title = periodWord(period) + "\n" + why(s);
         top.append(sum, pctTag("sv-pct", s));
       } else if (s) top.append(el("span", "sv-none", t("Nothing saved in this period")));
-      top.append(el("span", "grow"), foldButton());
+      top.append(el("span", "grow"), hider(), foldButton());
       hero.replaceChildren(top);
       return;
     }
@@ -495,7 +537,7 @@
       share.onclick = () => savedShare({ s, when: periodWord(period), text: t(SHARE[period], { saved: money(savedOf(s)), pct: pctOf(s) }) });
       top.append(share);
     }
-    top.append(foldButton());
+    top.append(hider(), foldButton());
     if (!worth(s)) {
       const none = el("div", "sv-none", s ? t("Nothing saved in this period") : "");
       hero.replaceChildren(top, none);
@@ -560,13 +602,15 @@
   const groupsShown = () => mode === "window" && !$("#view-groups")?.hidden;
   function tick(force) {
     sync();
-    // with the small cards away, only the Routing groups page shows it
-    if (!seen() || off() || (cardOff() && !groupsShown()) || (typeof featuresOff !== "undefined" && (featuresOff.has("routing") || featuresOff.has("groups")))) return;
+    // with the small cards away, only the Routing groups page shows it,
+    // and with its panel away too, nothing does
+    if (!seen() || off() || (cardOff() && (panelOff() || !groupsShown())) || (typeof featuresOff !== "undefined" && (featuresOff.has("routing") || featuresOff.has("groups")))) return;
     read(period, force).catch(() => {});
   }
   // sync: Routing savings as the settings this view last read say
-  // (settings.NoSavings, Settings › General's, and NoSavingsCard, a small
-  // card's ×, here or in another window or browser): the page's root
+  // (settings.NoSavings, Settings › General's, NoSavingsCard, a small
+  // card's ×, and NoSavingsPanel, the Routing groups page's panel's Hide,
+  // here or in another window or browser): the page's root
   // marked, the widgets drawn again or hidden, and read for at once when
   // they come back. Settings › General calls it as its save lands, and a
   // tick, a focus and the groups page shown again look; app.js has no
@@ -575,16 +619,25 @@
     // none until a state is read (applyPrefs.painted): till then the
     // root is as boot.js said
     const s = typeof applyPrefs === "function" && applyPrefs.painted ? state.settings : null;
-    if (!s || (!!s.noSavings === off() && !!s.noSavingsCard === cardOff())) return;
+    if (!s || (!!s.noSavings === off() && !!s.noSavingsCard === cardOff() && !!s.noSavingsPanel === panelOff())) {
+      // the currency moved since (a rate read after the first draw)
+      if (drawnIn && drawnIn !== sumIn()) draw();
+      return;
+    }
     const root = document.documentElement.dataset;
     if (s.noSavings) root.savings = "off";
     else delete root.savings;
     if (s.noSavingsCard) root.savingsCard = "off";
     else delete root.savingsCard;
+    if (s.noSavingsPanel) root.savingsPanel = "off";
+    else delete root.savingsPanel;
     draw();
     if (!off()) tick(true);
   }
   window.routingSavedShown = sync;
+  // Settings' currency or the rate changed: said again in it, as the
+  // Usage page's costs are (renderCosts)
+  document.addEventListener("magpie-costs-changed", () => { if (drawnIn && drawnIn !== sumIn()) draw(); });
   if (mode === "window" || mode === "panel") {
     // a moment after the window opens, as the gateway's line at the foot is
     setTimeout(() => tick(), 800);

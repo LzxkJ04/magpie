@@ -1665,7 +1665,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				// and the Codex app was moved off a used-up account only at
 				// the next look, minutes on, Send greyed until it was
 				// restarted (unsplashz on Discord)
-				heardCodexLimits(acct, res)
+				heardCodexLimits(r.Context(), acct, res)
 				relayedAcct = acct.Account.User
 			}
 			// a web page or nothing at all, served 200, is the 502 it stands
@@ -4787,9 +4787,11 @@ func itemUserWords(it map[string]any, text string) string {
 }
 
 type compactOutput struct {
-	Type    string `json:"type"`
-	Name    string `json:"name"` // a call's tool
-	Content []struct {
+	Type      string `json:"type"`
+	Name      string `json:"name"`      // a call's tool
+	CallID    string `json:"call_id"`   // a function_call's, the id its answer names (#4942)
+	Arguments string `json:"arguments"` // a function_call's, as the model wrote them
+	Content   []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
