@@ -805,6 +805,7 @@ type Server struct {
 // New makes a gateway.
 func New() *Server {
 	redact.SetKeyPath(filepath.Join(settings.Dir(), "redact.key"))
+	redact.SetSentPath(filepath.Join(settings.Dir(), "redact-sent"))
 	s := &Server{
 		// a request counted against a MaxRPM waits for room in its minute
 		// first (rpm.go); the ChatGPT backend is spoken to over HTTP/1.1
@@ -1213,6 +1214,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		close(s.sessionsSaved)
 		provider.FlushServed() // what answered last, kept for the next start and the CLI
 		flushSticks()          // who answered which conversation, for the next start or the magpie handed over to
+		redact.FlushSent()     // how each text sent was masked, so the next start sends it the same
 		// the MCP servers the hub started end with the gateway
 		StopHub()
 	}()
@@ -3221,7 +3223,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// request on for, else agent (#8885)
 	ruleAgent := ruleAgentOf(r)
 	metadata := requestSessionMetadata(r.Header, body)
-	r = r.WithContext(withCodexPluginSubagent(r.Context(), codexPluginSubagent(cmp.Or(who.agent, agent), r.Header, body)))
+	codexSub, codexParent := codexPluginSubagent(cmp.Or(who.agent, agent), r.Header, body)
+	r = r.WithContext(withCodexPluginSubagent(r.Context(), codexSub, codexParent))
 	var clientResponseID string // only a reply released to the client owns this ID
 	call := Call{Time: start, From: from, Model: unprefixed(modelOf(body)), Agent: who.agent, Via: who.via, Kind: requestCallKind(r.Header, metadata),
 		wire: archiving(r, capture, start, nil), headers: headerLogOf(r.Context())}
@@ -3298,6 +3301,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			logBody(maskedCopy(r.Context(), body))
 		}
 		finishCapture()
+		// on the Routing page too, with why: the usage log alone had it
+		s.turnedAwayRoute(r, &call, start)
 		call.Millis = time.Since(start).Milliseconds()
 		s.record(call)
 		logged()
@@ -3806,7 +3811,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				if r.Context().Err() != nil {
 					call.Status, call.Error = canceled(r.Context())
 				}
-				s.notDescribed(r, &call, start)
 				writeError(w, from, 502, fmt.Sprintf("model %q can't see images, and %s couldn't describe the image for it: %v%s%s", call.Model, see, err, missingSeerNote(), autoSeerNote(see)))
 				turnedAway()
 				return
@@ -7224,6 +7228,13 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 	if from == provider.Responses && (p.Account == nil || p.Account.Agent != "codex") {
 		body = joinToolRuns(body)
 		body = orphanedToolOutputs(body)
+	}
+	// but not a call with no result after it: the ChatGPT backend refuses
+	// it "No tool output found for function call <id>" as OpenAI's API
+	// does, on every turn after (JiYiice on X, Pi on a ChatGPT account's
+	// model). Codex sends every call answered, so its own request goes
+	// byte for byte.
+	if from == provider.Responses {
 		body = pairToolItems(body)
 	}
 	if from == provider.Chat {

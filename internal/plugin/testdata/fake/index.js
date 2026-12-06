@@ -320,7 +320,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
         // where magpie said the agent works, as the plugin read it; its own
         // headers go on too, as a plugin that sends on what it got sends
         // them, for the host to take off
-        for (const k of ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]) if (h.has(k)) h.set("x-saw-" + k.slice(9), h.get(k))
+        for (const k of ["x-magpie-work-dir", "x-magpie-work-git", "x-magpie-fallback", "x-magpie-session", "x-magpie-subagent", "x-magpie-parent-subagent", "x-magpie-effort", "x-magpie-caller-agent", "x-magpie-caller-name", "x-magpie-caller-via"]) if (h.has(k)) h.set("x-saw-" + k.slice(9), h.get(k))
         // $FAKE_QUEUE: that model is queued at the vendor, as Qoder's free
         // models are: waited out (here until magpie gives up) unless magpie
         // said it needn't be, then said at once with the queue's 503
@@ -415,7 +415,8 @@ export const FakePlugin = async ({ client, magpie }) => ({
         // a plugin to feature-detect (magpie.cardActions)
         actions: magpie?.cardActions === true && (process.env.FAKE_ACTIONS || process.env.FAKE_ACTIONS_LIST)
           ? [
-              { id: "use-reset", label: "  Use a banked reset  ", confirm: "Spends one of " + a.accountId + "'s banked resets." },
+              { id: "use-reset", label: "  Use a banked reset  ", confirm: "Spends one of " + a.accountId + "'s banked resets.",
+                labels: { zh: "用一张重置卡", "": "none", de: "  ", ja: 7 }, confirms: { zh: "用掉 " + a.accountId + " 的一张重置卡。" } },
               { id: "Bad ID!", label: "bad" },
               { id: "top-up", label: "Top up" },
               { id: "nolabel" },
@@ -477,7 +478,7 @@ export const FakePlugin = async ({ client, magpie }) => ({
             if (id === "boom") throw new Error("FakeCo's resets are down")
             if (id === "top-up") return { url: "https://fake.example/top-up?acct=" + encodeURIComponent(a.accountId ?? "") }
             if (id === "plain") return { message: "opened", url: "http://fake.example/plain" }
-            return { message: "used one; " + "y".repeat(400) }
+            return { message: "used one; " + "y".repeat(400), messages: { zh: "已用一张；" + "y".repeat(400), ja: "" } }
           },
         }
       : {}),
