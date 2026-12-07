@@ -210,7 +210,7 @@ func init() {
 	// the plugin reads cursor-agent's token as the built-in does.
 	movers["cursor"] = &mover{
 		pkg:    "@magpie-community/opencode-cursor-auth",
-		min:    "0.2.71", // 0.2.71: a Claude Code turn whose user message is only <system-reminder> blocks after tool results stays on the same Cursor Run, the reminder folded into the last tool result, instead of starting a new Run that lost the prompt cache; and a Run left waiting on results lets go of its reservation once a later Run of the conversation has finished, so the next turn resumes from that Run's checkpoint (plugins#2062); the reasons for earlier mins are in this line's git history
+		min:    "0.2.74", // 0.2.74: Auto's optimize_for modes are models of their own (auto-smart-intelligence, auto-smart-balanced, auto-smart-cost), each run as auto-smart with that mode, counted in the pool and credit grants auto-smart is in, and a mode the list no longer has is refused instead of sent as a model id (plugins#289, #2144); the reasons for earlier mins are in this line's git history
 		agents: []string{"cursor"},
 		out: func() ([]Moving, error) {
 			if CursorExecutable() == "" || cursorSignedOut() {
