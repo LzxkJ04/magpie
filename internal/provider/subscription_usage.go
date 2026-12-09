@@ -146,6 +146,15 @@ type QuotaWindow struct {
 	// CapID is, beside Capped, how the window is known to a cap of its
 	// own (WindowCapID), for the GUI to set and show one.
 	CapID string `json:"capId,omitempty"`
+	// Plugin is the OpenCode provider id of a community plugin that
+	// serves what the window tells of in another way, and PluginSays the
+	// words of the GUI's link to it on the window's second line: it opens
+	// the plugin on the Plugins page, or its sign-in once it is installed,
+	// and is gone once the plugin is signed in. A Mistral Vibe key's row
+	// on magpie's own requests names the Mistral Vibe plugin, which spends
+	// the Vibe month (dalek on Discord asked how to use it).
+	Plugin     string `json:"plugin,omitempty"`
+	PluginSays string `json:"pluginSays,omitempty"`
 	// OwnCap is set beside Capped on a window set aside: only a cap the
 	// user set on it itself holds the account there (WindowCaps.own),
 	// never the account's, and the GUI offers none new.
@@ -397,6 +406,9 @@ type SubscriptionQuota struct {
 	// glmPlan marks a key's quota read from the GLM Coding Plan endpoint,
 	// including custom providers. Only these can share ZCode's allowance.
 	glmPlan bool
+	// notRead marks a plugin usage reply that made no request (agy-cli's
+	// usageCmdOnly when its agy has no `agy usage`).
+	notRead bool
 }
 
 var subscriptionUsageCache struct {

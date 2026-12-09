@@ -138,7 +138,7 @@ async function api(path, body, heads, signal) {
   path = path.replace(/#/g, "%23");
   const same = body === undefined && readsSame(path);
   const had = same ? sameReads.get(path) : undefined;
-  const res = await fetch("/api/" + path, {
+  const res = await fetch("api/" + path, {
     method: body === undefined ? "GET" : "POST",
     headers: had ? { "Content-Type": "application/json", "X-Magpie-Had": had.tag } : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -393,7 +393,7 @@ function icon(name, lazy) {
     // a picture the user gave their own provider
     const img = el("img");
     if (lazy) img.loading = "lazy";
-    img.src = "/api/icons/" + encodeURIComponent(name.slice(5));
+    img.src = "api/icons/" + encodeURIComponent(name.slice(5));
     img.alt = "";
     img.draggable = false;
     img.onerror = () => e.replaceWith(icon("generic"));
@@ -4755,7 +4755,7 @@ async function backAsNew(was) {
   if (!web) return;
   for (let i = 0; i < 180; i++) {
     await new Promise((r) => setTimeout(r, 1000));
-    const u = await fetch("/api/update").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const u = await fetch("api/update").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (u && u.current !== was) return location.reload();
   }
 }
@@ -4859,12 +4859,13 @@ function scoreWord(q, o) {
 
 // popTop is the highest a popover's top edge may go, pad under the window's
 // own chrome: on a Mac window the traffic lights are drawn over the page's
-// header.top, so a list that opens upward in a short window stops under it
+// header.top, and on Windows its minimise, maximise and close (#wincap, over
+// every popover), so a list that opens upward in a short window stops under
+// it (dalek on Discord: "按厂商" sat under Windows' buttons)
+// (the buttons are as tall as the header: app.css .wincap)
 function popTop(pad) {
   const b = document.body.classList;
-  if (!b.contains("window") || !b.contains("mac")) return pad;
-  const head = document.querySelector("header.top");
-  return Math.max(0, head ? head.getBoundingClientRect().bottom : 0) + pad;
+  return b.contains("window") && (b.contains("mac") || $("#wincap").getClientRects().length) ? Math.max(0, $("header.top")?.getBoundingClientRect().bottom || 0) + pad : pad;
 }
 
 function placePop(anchor, w, h) {
@@ -6904,7 +6905,7 @@ function accountPlan(a) {
 // shows the text to copy by hand.
 async function copy(text, what, btn, message) {
   const done = () => { status(message || t("{what} copied", { what }), "ok"); flashCopied(btn); };
-  const res = await fetch("/api/copy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => null);
+  const res = await fetch("api/copy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => null);
   if (res && res.ok) return done();
   try { await navigator.clipboard.writeText(text); return done(); } catch {}
   if (copyByCommand(text)) return done();
@@ -18476,7 +18477,7 @@ function checkinRow(q, first, subs) {
         break;
       case "captcha":
         // the vendor wants a captcha, which magpie never solves
-        text = t("Asks for a captcha; check in in its own app") + msg;
+        text = captchaSaid(by, reason);
         break;
       case "own-app":
         // to be done in the vendor's own app, not tried again today;
@@ -18973,6 +18974,8 @@ function quotaWindows(sub) {
     if (w.members) quota.title = tipLines(quota.title, poolTip(w));
     // how much of the window's time has gone by (fysly on X)
     if (!sub.history) elapsedMark(track, w, quota);
+    // the plugin that serves it another way, linked on its line (quotafix.js)
+    if (w.plugin && !sub.history) import("./quotafix.js").then(() => quotaPlugin(w, quota), () => {});
     windows.append(quota);
   }
   quotaFit.observe(windows);
@@ -20218,7 +20221,7 @@ function renderSettings() {
   renderSearch(s, keep);
   modDraw("pipeCheckFill", () => import("./pipecheck.js"), () => pipeCheckFill());
   renderReplies(s, keep);
-  renderDisabledModels(s);
+  modDraw("renderDisabledModels", () => import("./disabledmodels.js"), () => renderDisabledModels(s));
   modDraw("translateFill", () => import("./translatemodel.js"), () => translateFill($("#modelsMoreList"), s, keep));
   renderRedact(s, keep);
   modDraw("renderDiscovery", () => import("./accountdiscovery.js"), () => renderDiscovery(s, keep));
@@ -20347,7 +20350,7 @@ function renderSettings() {
   // feedback post on X, to reply to there (River_WLan on X)
   const report = el("button", "text", t("Open"));
   report.onclick = async () => {
-    const f = await fetch("/api/feedback?surface=" + (web ? "browser" : "app")).then((r) => r.ok ? r.json() : null).catch(() => null);
+    const f = await fetch("api/feedback?surface=" + (web ? "browser" : "app")).then((r) => r.ok ? r.json() : null).catch(() => null);
     if (!f) return status(t("Couldn't read the details to copy"), "err");
     await copy(f.text, "", report, t("Details copied. Paste them in your reply"));
     api("open", { url: f.url }).catch(statusErr);
@@ -21631,74 +21634,6 @@ function renderReplies(s, keep) {
   modDraw("fallbackAllFill", () => import("./fallbackall.js"), () => fallbackAllFill(rl, s, keep));
 }
 
-// renderDisabledModels: models turned off for every request (#1867), a row per
-// pattern; its writes go one after another (disabledSaves)
-let disabledSaves = Promise.resolve();
-function renderDisabledModels(s) {
-  const box = $("#disabledModelsList");
-  if (!box) return;
-  const list = s.disabledModels || [];
-  const save = (next) => (disabledSaves = disabledSaves.then(() => writingPrefs(api("settings/disabled-models", { models: next }))
-    .then((ns) => { prefs = ns; renderSettings(); })
-    .catch(settingsErr)));
-  const add = el("div", "row pref");
-  add.id = "disabledAddRow";
-  const who = el("div", "who");
-  who.append(el("div", "name", t("Disable a model")),
-    el("div", "sub wraps", t("A disabled model is refused on every route through magpie (a request, a session, a routing group, a fallback, a sub-agent, a decision model) and left out of magpie's lists and agents' pickers. Only requests through magpie are covered. Type a pattern such as *fable* to disable every model it matches")));
-  const val = el("div", "val");
-  const b = pick?.anchor?.id === "disabledAdd" ? pick.anchor : el("button", "text action", t("Disable…"));
-  b.type = "button";
-  b.id = "disabledAdd";
-  const models = (s.titleModels || []).filter((x) => x.provider);
-  // several at once, ticked or not (char1es_lu on X)
-  b.onclick = (ev) => {
-    let have = [...list];
-    const at = (id) => have.findIndex((p) => p.toLowerCase() === String(id).toLowerCase());
-    const own = (id) => ({ value: id, label: id, group: "" });
-    const options = models.map(modelOpt);
-    for (const p of [...have].reverse()) if (!options.some((o) => o.value.toLowerCase() === p.toLowerCase())) options.unshift(own(p));
-    openPicker({ id: "", name: "", fields: [] }, { key: "disabledModels", label: "model", value: "", multi: true,
-      options, picked: (id) => at(id) >= 0,
-      onPick: (id) => {
-        id = String(id || "").trim();
-        if (!id) return;
-        const i = at(id);
-        have = i >= 0 ? have.filter((_, j) => j !== i) : [...have, id];
-        if (i < 0 && pick && !pick.options.some((o) => o.value === id)) pick.options.unshift(own(id));
-        save(have);
-      } }, b, ev);
-  };
-  val.append(b);
-  if (list.length > 1) {
-    const all = el("button", "text", t("Enable all"));
-    all.type = "button";
-    all.id = "disabledEnableAll";
-    all.onclick = () => save([]);
-    val.append(all);
-  }
-  add.append(who, val);
-  const rows = list.map((pat) => {
-    const r = el("div", "row pref disabled-model");
-    r.dataset.pattern = pat;
-    const w = el("div", "who");
-    const hits = (s.disabledHits || {})[pat] || [];
-    const sub = hits.length
-      ? t("Matches {n}: {list}", { n: hits.length, list: hits.slice(0, 4).join(", ") + (hits.length > 4 ? ", …" : "") })
-      : t("Matches no model now; it is refused if one appears");
-    w.append(el("div", "name", pat), el("div", "sub wraps", sub));
-    const v = el("div", "val");
-    const on = el("button", "text", t("Enable"));
-    on.type = "button";
-    on.setAttribute("aria-label", t("Enable {model}", { model: pat }));
-    on.onclick = () => save(list.filter((p) => p !== pat));
-    v.append(on);
-    r.append(w, v);
-    return r;
-  });
-  box.replaceChildren(add, ...rows);
-}
-
 // REDACT_KINDS are redact.Categories as Settings lists them: id, name,
 // what it finds, and whether it is masked until the user chooses (a Go test
 // holds the ids and the defaults to redact's). The ones in nearly every
@@ -21874,9 +21809,10 @@ function maskTip(anchor, v) {
   const place = () => {
     const a = anchor.getBoundingClientRect(), b = tip.getBoundingClientRect();
     const left = Math.max(8, Math.min(a.left + a.width / 2 - b.width / 2, innerWidth - b.width - 8));
+    // over it, or under it where the window's top or its own chrome (popTop) comes first
     const above = a.top - b.height - 8;
     tip.style.left = left + "px";
-    tip.style.top = (above > 8 ? above : a.bottom + 8) + "px";
+    tip.style.top = (above >= popTop(8) ? above : a.bottom + 8) + "px";
   };
   place();
   maskValue(v.p).then((s) => {
@@ -22424,6 +22360,17 @@ function ciLines(rs) {
   return [...by].map(([k, us]) => k.replace("\0", us.join(t(", "))));
 }
 
+// captchaSaid: a captcha the vendor asks for, with user's name when given.
+// A plugin's message says where to answer it, and it stands for magpie's
+// "in its own app" (plugins#2220: raccoon names its client and web page
+// and the day's deadline; bailucode its portal). A relay's is the site's
+// own refusal, said after magpie's sentence; with none, the sentence alone.
+function captchaSaid(by, msg, user) {
+  const why = msg?.trim(), own = why && by?.startsWith("plugin:");
+  return t(user == null ? own ? "Asks for a captcha" : "Asks for a captcha; check in in its own app"
+    : own ? "{user} is asked for a captcha" : "{user} is asked for a captcha; check in in the app", { user }) + (why ? " · " + why : "");
+}
+
 // ciWho: a check-in's account by the name the user gave it (name, set by
 // the server as shownOf would), else as its vendor names it
 const ciWho = (r) => r.name || r.user;
@@ -22445,7 +22392,7 @@ function wbCheckinLine(r) {
     case "inactive":
       return t(r.outcome === "inactive" ? "{user}: no check-in event now" : "{user} is not eligible", { user: ciWho(r) }) + (r.msg ? " · " + r.msg : "");
     case "captcha":
-      return t("{user} is asked for a captcha; check in in the app", { user: ciWho(r) });
+      return captchaSaid(r.by, r.msg, ciWho(r));
     case "own-app":
       return r.by === "trae"
         ? t("{user}: Trae CN refused this check-in (9074: too many taking part); check in in the Trae CN app", { user: ciWho(r) })
@@ -23999,7 +23946,7 @@ function loadBack() {
 // and one gone from view, hidden or closed (which hides it first), says
 // so: what its Sessions and Usage pages keep goes 30 s later unless a page
 // asks again (pageAwayFor)
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { playViews(); loadBack(); wag(); refreshLanes(); } else fetch("/api/page-away", { method: "POST", keepalive: true }).catch(() => {}); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { playViews(); loadBack(); wag(); refreshLanes(); } else fetch("api/page-away", { method: "POST", keepalive: true }).catch(() => {}); });
 // an agent's config can be rewritten, or the agent run round magpie, while the
 // window is up: ask what drifted now and then, and redraw only on a change —
 // never under an open menu
