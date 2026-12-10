@@ -867,7 +867,78 @@ function whileSigningIn(input, init) {
   return [input, { ...init, signal: own ? AbortSignal.any([own, signal]) : signal }]
 }
 
+// Sign-ins moved off this computer (an export that moved them, Go's
+// plugin.Move) are the other computer's: their tokens are listed, as the
+// first characters, the length and a hash of each, in
+// plugin-auth.moved.json, and no request from here carries one again. A
+// request under way when they moved holds its sign-in in the plugin's
+// memory, and a plugin that renews inside it, finding no stored sign-in
+// under the renewal lock (WorkBuddy's), would spend the token the other
+// computer now holds; this is where that is stopped, whatever the plugin.
+let movedSeen = null // {mtimeMs, size, ino, list}
+
+function movedTokens() {
+  if (!authPath) return null
+  const p = path.join(path.dirname(authPath), "plugin-auth.moved.json")
+  let st
+  try {
+    st = fs.statSync(p)
+  } catch {
+    movedSeen = null
+    return null
+  }
+  const e = movedSeen
+  if (e && e.mtimeMs === st.mtimeMs && e.size === st.size && e.ino === st.ino) return e.list
+  let list = []
+  try {
+    const v = JSON.parse(fs.readFileSync(p, "utf8"))
+    list = (Array.isArray(v?.tokens) ? v.tokens : []).filter((t) => typeof t?.head === "string" && t.head && Number.isInteger(t.len) && t.len >= t.head.length && typeof t.sha === "string")
+  } catch {}
+  movedSeen = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, list }
+  return list
+}
+
+function carriesMoved(text, list) {
+  for (const t of list) {
+    for (let i = text.indexOf(t.head); i !== -1 && i + t.len <= text.length; i = text.indexOf(t.head, i + 1)) {
+      if (createHash("sha256").update(text.slice(i, i + t.len)).digest("hex") === t.sha) return true
+    }
+  }
+  return false
+}
+
+// movedIn says a request carries a moved token: in its URL, a header or a
+// body given whole (a string, form, or bytes up to 1 MiB).
+function movedIn(input, init) {
+  const list = movedTokens()
+  if (!list?.length) return false
+  const parts = [input instanceof Request ? input.url : String(input?.href ?? input)]
+  const add = (h) => {
+    if (!h) return
+    try {
+      for (const [, v] of new Headers(h)) parts.push(v)
+    } catch {}
+  }
+  if (input instanceof Request) add(input.headers)
+  add(init?.headers)
+  const b = init?.body
+  if (typeof b === "string") parts.push(b)
+  else if (b instanceof URLSearchParams) parts.push(b.toString())
+  else if (b instanceof ArrayBuffer && b.byteLength <= 1 << 20) parts.push(Buffer.from(b).toString("utf8"))
+  else if (ArrayBuffer.isView(b) && b.byteLength <= 1 << 20) parts.push(Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString("utf8"))
+  for (const p of parts) {
+    if (carriesMoved(p, list)) return true
+    if (p.includes("%")) {
+      try {
+        if (carriesMoved(decodeURIComponent(p.replace(/\+/g, " ")), list)) return true
+      } catch {}
+    }
+  }
+  return false
+}
+
 globalThis.fetch = Object.assign(function fetch(input, init) {
+  if (movedIn(input, init)) return Promise.reject(new Error("this sign-in was moved to another computer and isn't used here any more"))
   ;[input, init] = unsaid(input, init)
   ;[input, init] = whileSigningIn(input, init)
   const r = reach.getStore()
@@ -1706,7 +1777,10 @@ async function loadPlugins(list) {
     // its search: agy-cli says its searches only then (tmr11235 on X).
     // chatSearches says this magpie honours searches: true on a plugin
     // whose only API is chat completions, passing a client's web search on
-    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true, askedOnlySearches: true, chatSearches: true },
+    // (#9027). searchCards says this magpie decodes top-level magpie_search
+    // chunks from a Chat plugin into search cards on translated replies and
+    // strips them on Chat relay.
+    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true, askedOnlySearches: true, chatSearches: true, searchCards: true },
   }
   // pi's packages and extensions are loaded as pi loads them (pi.js)
   let pi
@@ -1879,23 +1953,24 @@ async function gatewayBegin(p, signal) {
       // change to it reaches no other hook
       const ctx = { ...structuredClone(p.context), options: structuredClone(h.options), state: {}, signal: ownSignal, report }
       const result = await bounded(Promise.resolve().then(() => h.onRequest(structuredClone(body), ctx)), ownSignal)
-      let next = body
+      // A hook that returns undefined keeps the body it was given a copy
+      // of, so there is nothing of it to check or take.
       if (result !== undefined) {
         if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("invalid body")
         // Validate serialization before accepting a plugin's result.
-        next = JSON.parse(JSON.stringify(result))
+        const next = JSON.parse(JSON.stringify(result))
         if (!next || typeof next !== "object" || Array.isArray(next)) throw new Error("invalid serialized body")
         if (outcome === "skipped") outcome = "ready"
+        // Context hooks cannot register or change client tools or tool choice,
+        // nor the model or streaming: the gateway checked the caller's key
+        // against the model, and the client reads the reply it asked for.
+        for (const key of ["tools", "tool_choice", "function_call", "functions", "toolConfig", "model", "stream"]) {
+          if (JSON.stringify(next[key]) !== JSON.stringify(body[key])) throw new Error("context hook changed client tools, model or streaming")
+        }
+        if (JSON.stringify(next.config?.tools) !== JSON.stringify(body.config?.tools) || JSON.stringify(next.config?.toolConfig) !== JSON.stringify(body.config?.toolConfig)) throw new Error("context hook changed client tools")
+        rewritten = true
+        body = next
       }
-      // Context hooks cannot register or change client tools or tool choice,
-      // nor the model or streaming: the gateway checked the caller's key
-      // against the model, and the client reads the reply it asked for.
-      for (const key of ["tools", "tool_choice", "function_call", "functions", "toolConfig", "model", "stream"]) {
-        if (JSON.stringify(next[key]) !== JSON.stringify(body[key])) throw new Error("context hook changed client tools, model or streaming")
-      }
-      if (JSON.stringify(next.config?.tools) !== JSON.stringify(body.config?.tools) || JSON.stringify(next.config?.toolConfig) !== JSON.stringify(body.config?.toolConfig)) throw new Error("context hook changed client tools")
-      if (next !== body) rewritten = true
-      body = next
       run.plugins.push({ h, ctx })
     } catch {
       if (ownSignal.aborted) outcome = signal.aborted ? "cancelled" : "timeout"
@@ -1923,8 +1998,21 @@ async function gatewayBegin(p, signal) {
   // long for magpie to read (#5699), and isn't serialized again (#5168). A
   // rewritten one too long for a line fails this request only (lineFor),
   // which goes as it came.
-  if (!rewritten) return { id: run.id, token: run.token, unchanged: true }
-  return { id: run.id, token: run.token, body }
+  // quiet: no hook of the run reads the reply, so magpie neither keeps nor
+  // decodes the reply to send it here; it only closes the run when the
+  // request ends, as a finish would
+  const quiet = !run.plugins.some(({ h }) => typeof h.onResponse === "function")
+  if (!rewritten) return { id: run.id, token: run.token, unchanged: true, quiet }
+  return { id: run.id, token: run.token, body, quiet }
+}
+
+function lazyRequest(ctx, request) {
+  let value, made = false
+  Object.defineProperty(ctx, "request", {
+    configurable: true, enumerable: true,
+    get() { if (!made) { value = structuredClone(request); made = true } return value },
+    set(v) { value = v; made = true },
+  })
 }
 
 async function gatewayFinish(run, p, signal) {
@@ -1939,7 +2027,10 @@ async function gatewayFinish(run, p, signal) {
       const timer = setTimeout(() => ctl.abort(), gatewayTimeout(h))
       ctx.signal = AbortSignal.any([total, ctl.signal])
       ctx.success = p.success === true
-      if (p.request !== undefined) ctx.request = structuredClone(p.request)
+      // each hook's own copy of the request, made when it reads it: a hook
+      // that never does (most only read the reply) costs no clone of a
+      // body that can be megabytes
+      if (p.request !== undefined) lazyRequest(ctx, p.request)
       try {
         await bounded(Promise.resolve().then(() => h.onResponse(structuredClone(p.reply), ctx)), ctx.signal)
       } catch {
@@ -3748,6 +3839,14 @@ async function renew(provider, key, a) {
   }
 }
 
+// renewedWhose heads a renewal's line in the log: the plugin, and the
+// provider it renews for (one plugin serves several: qoder's serves
+// qwenwork too).
+function renewedWhose(provider) {
+  const spec = auths().get(provider)?.spec
+  return spec && spec !== provider ? `${spec}: auth.refresh (${provider})` : `${provider}: auth.refresh`
+}
+
 async function renewLocked(provider, key, a, was) {
   // read past authSeen: another host renewed it while this one waited,
   // and its token stands
@@ -3771,13 +3870,22 @@ async function renewLocked(provider, key, a, was) {
     // the token was spent by a host that didn't wait for this one's lock
     // (a magpie from before it) and saved what it got: not signed out
     if (changed(readAuthState().all[key], was)) {
-      send({ event: "log", level: "error", message: `${auths().get(provider)?.spec ?? provider}: auth.refresh: ${e?.message ?? e} (renewed elsewhere meanwhile)` })
+      send({ event: "log", level: "info", message: `${renewedWhose(provider)}: ${e?.message ?? e}; renewed by another magpie meanwhile, nothing is lost` })
       forgetAccount(key)
       return
     }
-    failedRenewal(key, was, e?.signIn === "expired", String(e?.message ?? e))
-    if (e?.signIn === "expired") send({ event: "signIn", provider, account: key, said: "expired" })
-    send({ event: "log", level: "error", message: `${auths().get(provider)?.spec ?? provider}: auth.refresh: ${e?.message ?? e}` })
+    const refused = e?.signIn === "expired"
+    failedRenewal(key, was, refused, String(e?.message ?? e))
+    if (refused) send({ event: "signIn", provider, account: key, said: "expired" })
+    // This is the one line a failed renewal gets, whoever asked for it (a
+    // request, a models or usage read, the background keep-alive, which
+    // logs nothing of its own for it: plugins#2001). Only a refusal is an
+    // error: anything else (a connection reset, a timeout, the vendor's
+    // 5xx) leaves the sign-in as it was, to be renewed on a later try,
+    // and said so it doesn't read as one.
+    send(refused
+      ? { event: "log", level: "error", message: `${renewedWhose(provider)}: ${e?.message ?? e}; refused by the vendor, the account is marked to sign in again` }
+      : { event: "log", level: "warn", message: `${renewedWhose(provider)}: ${e?.message ?? e}; not renewed this time, the sign-in is kept and renewed on a later try` })
     return
   }
   if (!got || typeof got !== "object") {
@@ -3806,7 +3914,7 @@ async function renewLocked(provider, key, a, was) {
     unsaved.set(key, { secret: secretOf(was), fields })
     const why = `saving the renewed sign-in: ${e?.message ?? e}`
     failedRenewal(key, was, false, why)
-    send({ event: "log", level: "error", message: `${auths().get(provider)?.spec ?? provider}: auth.refresh: ${why}` })
+    send({ event: "log", level: "error", message: `${renewedWhose(provider)}: ${why}` })
     return
   }
   unsaved.delete(key)
@@ -3889,7 +3997,13 @@ async function load({ provider, account, proxy }) {
 //       (how much is left, in unit, of a prepaid wallet with no total:
 //       sent without used, it is no share, yet routing knows the account
 //       and puts the one with the most left first among the provider's
-//       accounts in the same unit, #3950) }],
+//       accounts in the same unit, #3950), balanceText? (with balance:
+//       the words the window says in place of magpie's "6,291 积分
+//       left", the plugin's own figure; routing still goes by balance,
+//       and one at 0 is still used up, #9532), marker? (a percent, 0 to
+//       100: a line drawn on the window's meter at that share used, a
+//       position the vendor names, beside the fill or alone; display
+//       only, #9314) }],
 //     signIn?: "expired" | "kept" | "renewed" (what the read means for the
 //       account's sign-in, as a model request's X-Magpie-Sign-In says;
 //       without it an error saying to sign in again marks the account and
@@ -3979,6 +4093,8 @@ async function usageOf(provider, account, signal, printOnly = false, asked = fal
       outlasts: Math.max(0, num(w?.outlasts)),
       credits: !!w?.credits,
       balance: typeof w?.balance === "number" && isFinite(w.balance) ? Math.max(0, w.balance) : null, // null: not said
+      balanceText: text(w?.balanceText),
+      marker: typeof w?.marker === "number" && isFinite(w.marker) ? Math.max(0, Math.min(100, w.marker)) : null, // null: none
     })),
     actions: actionsOf(provider, key, a, u.actions),
   }
