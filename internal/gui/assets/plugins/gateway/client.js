@@ -22,8 +22,9 @@ try { connectFolded = localStorage.getItem("magpie.gwConnectFolded") !== "0"; } 
 const expandedCalls = new Set(); // recent-call ids whose wire bodies are open
 const callBodies = new Map(); // callRow → its bodies, read when it is opened (#1521)
 // Show request content as the bodies were read (llxth1 on X): switched
-// in Settings › Privacy, the bodies read before go
-let hidRead = !!prefs?.hideRequestText;
+// in Settings › Privacy, the bodies read before go; null, read before
+// the settings were, which go once they are (it was on in gateway mode)
+let hidRead = prefs ? !!prefs.requestTextHidden : null;
 const wireOpen = new Set(); // recent-call ids whose HTTP headers are open
 // recent calls drawn a page at a time, as many as the plugin's setting
 // says (callsPage)
@@ -583,6 +584,10 @@ function gatewayModels() {
   const out = (providers.gateway.groups || []).filter((g) => g && typeof g.id === "string").map((g) => ({ id: g.id, name: g.name || g.id, icons: g.icons || [], group: true,
     provider: { name: [t("routing group"), (g.providers || []).join(", ")].filter(Boolean).join(" · ") },
     efforts: g.efforts || [], images: !!g.images, inputs: g.inputs || [], context: g.context, follows: g.follows, output: g.output, members: g.members || [] }));
+  // then the groups of decision models, which only System One asks: no
+  // agent is offered one, but the gateway serves it (KaCli on Discord)
+  for (const g of providers.gateway.decisionGroups || []) if (g && typeof g.id === "string") out.push({ id: g.id, name: g.name || g.id, icons: g.icons || [], group: true, decides: true,
+    provider: { name: [t("routing group"), (g.providers || []).join(", ")].filter(Boolean).join(" · ") }, efforts: [], inputs: [], members: g.members || [] });
   // a provider switched off is skipped: the gateway refuses its models, so
   // they are not ids an agent can use, and listing them here would show a
   // model the picker's own list, the Gateway count and the Connect example
@@ -818,7 +823,7 @@ function renderGatewayModels() {
   const keeps = agentsOff?.keep || {};
   const own = models.filter((m) => !m.group);
   const canOff = (ms) => ms.filter((m) => !offs.has(m.id) && !keeps[m.id]).map((m) => m.id);
-  const inGroups = canOff(all.filter((m) => !m.group && all.some((g) => g.group && g.members.includes(m.id))));
+  const inGroups = canOff(all.filter((m) => !m.group && all.some((g) => g.group && !g.decides && g.members.includes(m.id))));
   const shownOff = canOff(own), shownOn = own.filter((m) => offs.has(m.id)).map((m) => m.id);
   const fa = $("#agentsFor");
   fa.hidden = !agentsOff || !own.length || list.hidden;
@@ -910,7 +915,7 @@ function capHeldSaid(h, who) {
 
 function renderActivity() {
   const g = providers.gateway;
-  if (prefs && !!prefs.hideRequestText !== hidRead) { hidRead = !hidRead; callBodies.clear(); }
+  if (prefs && !!prefs.requestTextHidden !== hidRead) { hidRead = !!prefs.requestTextHidden; callBodies.clear(); }
   // what calls left the ring keep, they let go of
   const ids = new Set(g.calls.map(callRow));
   for (const id of callBodies.keys()) if (!ids.has(id)) callBodies.delete(id);
@@ -942,7 +947,7 @@ function renderActivity() {
     r.append(el("span", "m", c.model));
     r.append(el("span", "p", c.from === c.to ? c.from : `${c.from} → ${c.to}`));
     // what masking kept from the vendor, its record a click away
-    if (c.masked?.n || c.masked?.warned) r.append(maskedBadge(c.masked));
+    if (c.masked?.n || c.masked?.warned || c.masked?.unread) r.append(maskedBadge(c.masked));
     r.append(el("span", "grow"));
     // magpie's own 429 at the cap the user set says which window, its use
     // and the cap (zwm_vincent on X), the rest of why in its title
@@ -1409,8 +1414,10 @@ function sseBodyPanel(label, raw, truncated, id) {
 }
 
 // hiddenContentNote: a call's bodies with Show request content off
-// (llxth1 on X), which the gateway didn't keep; the way to the switch
+// (llxth1 on X), which the gateway didn't keep; the way to the switch,
+// but in gateway mode, where they are other people's (TuChuan9527 on X)
 function hiddenContentNote() {
+  if (gatewayMode) return el("div", "none call-hidden", t("magpie keeps none of what requests said"));
   const p = el("div", "none call-hidden", t("Show request content is off in Settings › Privacy: magpie keeps none of what requests said"));
   const go = el("button", "text", t("Settings › Privacy"));
   go.type = "button";
