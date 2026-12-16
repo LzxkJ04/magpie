@@ -524,6 +524,22 @@ provider, not the group, and with the editor's changes unsaved it asks
 first, as leaving the page does. See `group-provider-names.test.cjs`
 and `group-editor-provider-names.test.cjs`.
 
+Settings › General › Advanced › Names open their settings (chen on
+Discord, 12-15) turns every one of these names back into plain words:
+Off saves `noNameLinks` in settings.json through
+`POST /api/settings/name-links` `{"on":false}` (a save of the Settings
+page keeps it, `settingsapi.Merge`), and boot.js and each settings read
+mark the root `data-name-links="off"` (`plugins/routing/saved.js`).
+`opens` keeps where a name leads in `data-to` and `data-to-title`, and
+`dress` gives it `.rt-open`, its tabindex, role and title only while the
+root isn't marked; `routingNameLinks` dresses every name again when the
+mark changes, the provider headings kept off the page (`provHeads`)
+too. With no `.rt-open`, no underline, pointer or hover is drawn and the
+click handlers above don't match it, so a click on the name does what a
+click beside it does (a heading folds, a group's card opens the group).
+The mode chips (`.rt-go`) stay. See `routing-name-links-off.test.cjs`
+and `TestSettingsNoNameLinks`.
+
 ### Routing group editor's member logos
 
 A group's editor (`.rt-gedit` in
@@ -535,9 +551,13 @@ member's slot is the widest stack's 68px, so the names start in one column,
 as on the groups' cards (#4549). A list of single logos keeps them at their
 own width. See `group-member-stack-width.test.cjs`. The groups' cards
 do the same (`logoCell`): their logo cell is as wide as the widest stack
-in the list, so a list whose groups each have one logo leaves no blank
-before the names (the owner, 12-04; `routing-saved.test.cjs`,
-`routing-group-row-align.test.cjs`). At a phone's width a card is a grid
+of every group listed, so a list whose groups each have one logo leaves
+no blank before the names (the owner, 12-04; `routing-saved.test.cjs`,
+`routing-group-row-align.test.cjs`). It counts from the data
+(`groupIcons`), the groups the Found by magpie fold or the filter leave
+out included, not from the rows drawn: sized by the rows drawn, every
+name moved sideways as the fold opened and closed (chen, 12-16;
+`routing-found-fold-shift.test.cjs`). At a phone's width a card is a grid
 whose first column also holds a user's group's switch (32px) beside its
 tags, so that column is `max(--rt-glogos, 32px)` on every row, not
 `auto`, or a group with a switch starts its names further right than a
@@ -925,12 +945,20 @@ The page asks for it as it draws the groups, at most once a minute
 as new quotas are, no group's editor is open and no field of the section
 is in use: an answer that comes in then waits for the next draw, so
 nothing moves under the field being typed in. The tray panel draws no
-cards and never asks. `savingLine` draws nothing for a group with no priced call or less
-than a cent saved. The line is put away with the page's savings panel:
-its Hide (`noSavingsPanel`) or Settings › General's Routing savings Off
-(`noSavings`) hides every group's line too (routing.css, at once), and
-`askSavings` doesn't ask while either is set (`savingsAway`), asking
-again as soon as the root's mark is cleared (chen, 12-06: "没必要").
+cards and never asks. Once the answer is read, `savingLine` draws a line
+on every group of two or more members (none while the answer is unknown:
+not read yet, or the read failed): a group that saved less than a cent
+says $0 less, and one with no priced call, or left out of the answer,
+says $0 saved and, on hover, why (chen, 12-16: the switch said On and no
+card had a line, since a line was drawn only for a saving). Settings ›
+General's Routing savings Off (`noSavings`) hides every group's line too
+(routing.css, at once), and `askSavings` doesn't ask while it or the
+lines' own mark is set (`savingsAway`), asking again as soon as the
+root's mark is cleared (chen, 12-06: "没必要"); while it is Off,
+Savings on group cards leaves Settings › General › Advanced, so that row
+never says On over lines Off hides. The page's panel's Hide
+(`noSavingsPanel`) took the lines too from 12-06 until 12-16; since
+they have their own switch, it no longer does.
 The lines also go on their own, the panel and the small cards kept
 (chen, 12-07): a right-click on a line opens the app's menu
 (`openRowMenu`, not the card's) with Hide this line alone, which saves
@@ -1199,7 +1227,7 @@ the tray panel's line, and keeps the Routing groups page's panel (chen,
 The page's card has a Hide of its own, a text button before its chevron
 while the card is open (folded, the row is the sum and the chevron; Hide
 fades in and out with the periods and Share, chen, 12-06): it hides that
-card and each group's saving line, the small cards kept, and the status line says where it
+card alone, the small cards and each group's saving line kept, and the status line says where it
 comes back (chen, 12-06; `noSavingsPanel`,
 through `{"panel":false}`, on the root from boot.js as
 `data-savings-panel`, so it is gone from the first paint).
@@ -1917,6 +1945,7 @@ covers it in both engines, every language and a narrow window.
 - Where the window's WebKit scrolls under wheels it never tells the page of (macOS 13's, 16.6), each gesture's first scrolls were put back until three the same way made a run (`puttingBack`), a shake at the start of every gesture, the first on a page just opened included. The first run given back is remembered (`deaf`, kept in localStorage as `magpie.unheardWheels` for the next start); from then on a scroll at rest waits 120ms before it is put back (`waitsBack`), and one more the same way within 80ms (a frame or a few; code's two scrolls in a row come further apart and are both put back, `view-wheel-unheard.test.cjs`), with the page's height the same (no redraw between them), makes it the reader's at once. A lone scroll (a redraw's, code's) is still put back, 120ms later; one under a click's hold is put back at once as before. See `view-open-wheel.test.cjs`, which starts the wheel before the first data, tells the page of each scroll 80ms late or never, and counts every write that moves the view up under the wheel. What the wait puts back is recorded as an at-once put-back is, so a wheel heard later than 120ms still gives it back (`givesBack`).
 - Typing never moves the page either. A textarea that grows with its text (the Library's `autosize` in plugins/library/client.js: a set's text, an agent's own text, a skill's description, a subagent's fields) is measured at height auto with what holds it kept at its height, so the page never goes short for a moment: a page gone short has its view's scroll clamped by the browser at every input, an input method's every composing step included, and the guard's putting it back pulled a textarea taller than the view to one of its edges (#2636, `library-ime-scroll.test.cjs`).
 - A box that scrolls inside a page keeps the wheel at its ends: wheeled past its top or foot, the page stays where it was (碳碳双键 on Discord, Requests' list on Usage). `holds` in app.js marks every box between the pointer and its `.view` that scrolls vertically and overflows (`.holds`), on `pointerover` and on each wheel, and app.css gives `.holds` `overscroll-behavior-y: contain` (the Mac's bounce stays, on the box). It is not one CSS rule for every box because Chromium (WebView2, magpie web) holds the wheel in a box told to contain even when it doesn't overflow, and in one that scrolls only sideways, so a short list or a wide table would stop the page. `.holds` is under `:where()`, so a rule that passes the wheel on still does (`.mchips` in a short window, #833). The page itself (`.view`) and the document chain as before. An engine with no `overscroll-behavior` (Safari 15, macOS 12's WebKit until Safari is updated; Safari 16+, WebKitGTK and Chromium have it) gets the same from `compat.js`: a wheel over a `.holds` box at its end in the wheel's direction is cancelled, so there the Mac's bounce at the box's end is lost. A guard in `inner-scroll-contain.test.cjs` builds every rule in every stylesheet under assets that scrolls a box vertically from its own selector, fills it and points at it, and fails naming the file and selector of one that doesn't hold the wheel (a rule that sets `overscroll-behavior` back to auto, or a box `holds` doesn't reach). See `inner-scroll-contain.test.cjs`.
+- An agent's row says only what its switch doesn't (keshen754041 on X). The line under its name (`connectLine`, `connectSaid`, `STALE_SHORT`) has no "Connected ·" or "Not connected ·": a connected row gives its detail (how many models in its `/model`, the tiers Claude Code switches, what to reopen) and one not set up what it is on now. Words a switch can't say stay: a changed config, an error, a sign-in to fix, a restart pending. The line over the list (`agentsLead`) shows only as the welcome, while no agent is connected. The agent's logo and its model's in the chip beside it both stay, the same logo twice included (Codex on a ChatGPT model): the reporter asked for that pair to be kept. `agents-quiet-status.test.cjs` holds this.
 - An agent's model list (`openAgentModels`) shows every model by default; an agent with none shown can't connect and says so (AllHiddenError opens the list), so the default stays and a saved list is never changed. In its rail of providers (more than two providers, 600px or wider) each row has a tri-state tick at its end (`.am-rk`, `role=checkbox`, `aria-checked` true, mixed or false): a click shows or hides every model of that provider without picking it, a model in use staying shown as Hide all keeps it; *All providers*' tick is the foot's Show all / Hide all, asked twice (coolAndyHe on X, `agent-models-provider-ticks.test.cjs`).
 - An agent's model list goes by provider or by maker (*By provider* / *By maker* beside its title, kept as `magpie.agentModelsBy`; elis_pina on X). By maker, the routing groups stay first, then a server of the user's own (a `KindLocal` preset such as Ollama or LM Studio, or a Remote magpie: the model's `server`) keeps its models under its name as by provider (maohy915 on X), and every other provider's models stand under their maker, in the provider editor's order of makers and the newest first. Either way each group's models go by the day they came out, the newest first, Other's by the name shown as the editor's (quentin_hsu on X), unless the user dragged an order (`agentGroups`, `released`; elis_pina on X) (`makerGroups` in [`modelorder.js`](../../internal/gui/assets/modelorder.js), from each model's `maker`, the editor's `modelMaker`); a row draws its provider's logo and name, the rail's first row is *All makers*, a maker's tick shows or hides its models of every provider, and a search also matches a maker's or a provider's name. The Order view hides the choice. A Remote magpie's own routing groups (its list's `magpie_by` is `routing group`, `catalog.ByGroup`; `Entry.RemoteGroup`, the model's `route`) stand with the routing groups, by maker and by provider alike: a group of their own named *Routing groups · <the Remote's name>*, right after the user's own and before every other, drawn with the fan and no maker's logo, its tick taking out that magpie's groups alone, and the Order view's row saying whose it is (maohy915 on X: they were among the makers). They keep the Remote's name as their `group`, so what is shown and the order go by that provider as before; the field picker and connect still list them under the Remote. The Remote's editor draws them first under *Routing groups* (`modelOrder`). A Remote magpie's models a server on that computer runs (its list's `magpie_local`, `Entry.LocalServer`; the model's `local` with `runBy`, the server's name there, and `runIcon`, its logo) are a group of their own the same way, by maker and by provider: named *<the server> · <the Remote's name>* ("Ollama · Office"), with the server's logo, right after the user's own local servers' groups (the model's `local` without `runBy`), else right after that Remote's group, its tick taking out those alone, and the Order view's row saying whose it is (maohy915 on X: 远程magpie中Ollama的还没有单独列出). The Remote's editor draws them after its routing groups, under the server's name, not among the makers (the editor model's `local`). `TestAgentModelsSayTheirMaker`, `TestAgentModelsSayTheirServer`, `agent-models-by-maker.test.cjs`, `agent-models-other-by-name.test.cjs`, `TestRemoteGroupsSayTheyAreGroups`, `remote-groups-apart.test.cjs`, `TestRemoteLocalModelsSayTheirServer`, `remote-local-apart.test.cjs`.
 - A model picker never drops a routing group without a word. A field gets the user's groups its options lack as `unserved` (`unservedIn` in [`agent_models.go`](../../internal/gui/agent_models.go), each with the value the agent's picker takes it as, `group/<id>` or OpenCode's `magpie/group/<id>`, and `provider.UnservedGroups`' why). A group is named as the agent's lists name it (`Group.Ref`): a found group the user saved as theirs is `auto/<model>`, so a picker offering it has no grey `group/auto-<slug>` twin saying the agent can't use its models, and picking one taken out of the agent's list puts that id back (#9362, leohxj, JJasonSun; `TestSavedFoundGroupIsOneRowInEveryPicker`), and `unservedRows` in app.js lists them last in the Routing groups section, the why as the row's note in the page's language. One the gateway can't serve now is greyed (`.unserved`, `aria-disabled`) and a click picks nothing. One only the agent's own lists leave out (`pick`) is picked as any other: `setPick` first sends `POST /api/agent-models/{id}` with `show` (`provider.ShowFor`), then sets it (@CHENGJIAHEGOXIS on X: DeepSeek-API-Agents was in no section of Codex's picker). Neither has a favourite star. `TestModelFieldSaysWhichGroupsItLacks`, `picker-unserved-groups.test.cjs`.
@@ -2353,7 +2382,13 @@ update (`confirmUpdate` in whatsnew.js, which reads the same rule as
 restart's `updated-in-app` marker keeps `whatsNew.get`'s `show` false on
 the new version's first start, while an update put in outside magpie
 still shows them then. After updating restarts at once and shows them on
-that first start, marker or not. Off does neither. The window and magpie
+that first start, marker or not. Off does neither. The header's Update
+pill on a version only found (Download automatically off) downloads it on
+the click and restarts once it is in; on Before updating the ask comes
+when it is in, before that restart (`pulling` "ask" in
+`renderUpdateBadge`, 噜噜噜~ on Discord). Later leaves the pill as Update,
+and a restart asked already that downloads a newer version first isn't
+asked again (`update-found-asks.test.cjs`). The window and magpie
 web's page both follow `show`, and asks with `all` (the What's new row's
 Open) have the notes whatever the setting. Settings that can't be read
 count as Off. `settingsapi.Merge` keeps the two keys in step: a save that

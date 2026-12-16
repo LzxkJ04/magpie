@@ -248,6 +248,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		CodexCreditsLast:        []string{"two@example.com"},
 		CodexCreditsFirst:       []string{"three@example.com"},
 		CodexWarmAtOf:           map[string]string{"me@example.com": "09:00"},
+		ClaudeWarmAtOf:          map[string]string{"me@example.com": "11:00"},
 		TextSize:                125,
 		UpdateSkip:              "0.1.500",
 		UpdateMirror:            "https://mirror.example/",
@@ -310,6 +311,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.GroupDraft = "p/d"                            // Settings > Models' Advanced › Group drafting and Smart create's "Drafted by", sent by those alone
 	was.RedactModelDir = "/Volumes/models"            // Privacy's Advanced › models folder, moved by its own route
 	was.RedactModelDevice = "1"                       // Privacy's Advanced › the GPU the model runs on, set by its own route
+	was.ImageReaderSystem = true                      // Privacy's Advanced › Read images with a local model turned off, image-reader
 	was.Name = "Tokyo box"                            // Network and sharing's Advanced › Name, sent by its own row alone
 	was.Tunnels = true                                // Network and sharing's Advanced › Answer tunnels on this computer, settings/tunnels
 	was.LocalKey = true                               // Network and sharing's Advanced › Require a key on this computer, settings/localkey
@@ -342,6 +344,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.NoGroupSavings = true // a group's saving line's Hide this line, settings/savings
 	was.NoGroupTokens = true  // a group's Tokens row's Hide this line, settings/group-tokens
 	was.OpenInTray = true     // General's Advanced Show window when magpie opens, settings/open-window
+	was.NoNameLinks = true    // General's Advanced Names open their settings, settings/name-links
 	was.TranslateOK = true    // the listings' Translate, and Translation's Automatic, each sent alone (freefcw on X)
 	// the Claude subscription's Advanced › Download Claude Code automatically, settings/claude-code-download
 	was.ClaudeCodeNoDownload = true
